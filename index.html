@@ -1909,7 +1909,7 @@
       }
     }
 
-    const UNLOCK_EVENTS = ['pointerdown', 'touchstart', 'click', 'keydown'];
+    const UNLOCK_EVENTS = ['pointerdown', 'mousedown', 'touchstart', 'touchend', 'click', 'keydown'];
 
     function removeUnlockListeners() {
       if (!unlockBound) return;
@@ -1948,11 +1948,27 @@
       if (!musicPlaying) return;
       const ac = ensureAudioCtx();
       if (!ac) return;
+
+      if (!ac._agyStateBound) {
+        ac._agyStateBound = true;
+        ac.addEventListener('statechange', () => {
+          if (musicPlaying && ac.state === 'running') {
+            removeUnlockListeners();
+            startMusicLoop(false);
+          }
+        });
+      }
+
       if (ac.state === 'running') {
         removeUnlockListeners();
         startMusicLoop(reset);
         return;
       }
+
+      // Bind unlock listeners immediately because ac.resume() stays pending
+      // without a user gesture in Chrome/Safari.
+      bindUnlockListeners();
+
       try {
         const res = ac.resume();
         if (res && typeof res.then === 'function') {
@@ -1960,29 +1976,19 @@
             if (musicPlaying && ac.state === 'running') {
               removeUnlockListeners();
               startMusicLoop(reset);
-            } else if (musicPlaying) {
-              bindUnlockListeners();
             }
-          }).catch(() => {
-            if (musicPlaying) bindUnlockListeners();
-          });
-        } else if (ac.state !== 'running') {
-          bindUnlockListeners();
+          }).catch(() => {});
         }
-      } catch (_) {
-        if (musicPlaying) bindUnlockListeners();
-      }
+      } catch (_) {}
     }
 
     btnMusic.addEventListener('click', () => {
-      musicPlaying = !musicPlaying;
-      updateMusicUI();
-
-      if (musicPlaying) {
-        const ac = ensureAudioCtx();
-        if (!ac) return;
+      const ac = ensureAudioCtx();
+      // If browser blocked autoplay and audio wasn't running yet, clicking the
+      // music button should unlock & start playing rather than muting it.
+      if (musicPlaying && ac && ac.state !== 'running') {
         removeUnlockListeners();
-        if (ac.state === 'suspended') {
+        try {
           const res = ac.resume();
           if (res && typeof res.then === 'function') {
             res.then(() => {
@@ -1991,6 +1997,28 @@
               }
             }).catch(() => {});
           }
+        } catch (_) {}
+        startMusicLoop(true);
+        return;
+      }
+
+      musicPlaying = !musicPlaying;
+      updateMusicUI();
+
+      if (musicPlaying) {
+        if (!ac) return;
+        removeUnlockListeners();
+        if (ac.state !== 'running') {
+          try {
+            const res = ac.resume();
+            if (res && typeof res.then === 'function') {
+              res.then(() => {
+                if (musicPlaying && ac.state === 'running') {
+                  startMusicLoop(true);
+                }
+              }).catch(() => {});
+            }
+          } catch (_) {}
         }
         startMusicLoop(true);
       } else {
