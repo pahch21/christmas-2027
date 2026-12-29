@@ -356,10 +356,10 @@
         <span class="btn-label" id="rotate-label">Pause</span>
       </button>
       <span class="ctrl-divider" aria-hidden="true"></span>
-      <button type="button" class="ctrl-btn" id="btn-music" title="Play holiday music box" aria-pressed="false">
-        <svg id="icon-sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
-        <svg id="icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-        <span class="btn-label" id="music-label">Music</span>
+      <button type="button" class="ctrl-btn is-active" id="btn-music" title="Mute holiday music box" aria-pressed="true">
+        <svg id="icon-sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+        <svg id="icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        <span class="btn-label" id="music-label">Mute</span>
       </button>
     </nav>
 
@@ -1805,9 +1805,10 @@
 
     // --- Gentle Synthesized Web Audio Music Box ("We Wish You a Merry Christmas") ---
     let audioCtx = null;
-    let musicPlaying = false;
+    let musicPlaying = true;
     let musicTimer = null;
     let noteIdx = 0;
+    let unlockBound = false;
 
     // Frequencies (Hz) for delicate high celesta/music-box octave
     const NOTE_FREQ = {
@@ -1829,8 +1830,26 @@
       ['G5', 2.4, 'G4'], [null, 0.6, null]
     ];
 
+    function updateMusicUI() {
+      btnMusic.classList.toggle('is-active', musicPlaying);
+      btnMusic.setAttribute('aria-pressed', String(musicPlaying));
+      btnMusic.title = musicPlaying ? 'Mute holiday music box' : 'Play holiday music box';
+      iconSoundOff.style.display = musicPlaying ? 'none' : 'block';
+      iconSoundOn.style.display = musicPlaying ? 'block' : 'none';
+      musicLabel.textContent = musicPlaying ? 'Mute' : 'Music';
+    }
+
+    function ensureAudioCtx() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        audioCtx = new AC();
+      }
+      return audioCtx;
+    }
+
     function playChime(freq, dur, gainPeak) {
-      if (!audioCtx) return;
+      if (!audioCtx || audioCtx.state !== 'running') return;
       const now = audioCtx.currentTime;
       const osc = audioCtx.createOscillator();
       const osc2 = audioCtx.createOscillator();
@@ -1858,8 +1877,18 @@
       osc2.stop(now + dur + 0.05);
     }
 
+    function stopMusicLoop() {
+      if (musicTimer) {
+        clearTimeout(musicTimer);
+        musicTimer = null;
+      }
+    }
+
     function stepMusic() {
-      if (!musicPlaying || !audioCtx) return;
+      if (!musicPlaying || !audioCtx || audioCtx.state !== 'running') {
+        musicTimer = null;
+        return;
+      }
       const [note, beats, bass] = MELODY[noteIdx % MELODY.length];
       noteIdx = (noteIdx + 1) % MELODY.length;
       const beatMs = 430;
@@ -1872,30 +1901,106 @@
       musicTimer = setTimeout(stepMusic, beats * beatMs);
     }
 
+    function startMusicLoop(reset) {
+      if (!musicPlaying || !audioCtx || audioCtx.state !== 'running') return;
+      if (reset) noteIdx = 0;
+      if (!musicTimer) {
+        stepMusic();
+      }
+    }
+
+    const UNLOCK_EVENTS = ['pointerdown', 'touchstart', 'click', 'keydown'];
+
+    function removeUnlockListeners() {
+      if (!unlockBound) return;
+      unlockBound = false;
+      for (const evt of UNLOCK_EVENTS) {
+        window.removeEventListener(evt, handleFirstGesture, true);
+      }
+      if (hintEl && !hintHidden) {
+        hintEl.textContent = 'Drag to rotate \u00b7 Tap anywhere for sparkles';
+      }
+    }
+
+    function handleFirstGesture(e) {
+      if (!musicPlaying) {
+        removeUnlockListeners();
+        return;
+      }
+      if (e.target && e.target.closest && e.target.closest('#btn-music')) {
+        return;
+      }
+      tryAutoStartMusic(false);
+    }
+
+    function bindUnlockListeners() {
+      if (unlockBound) return;
+      unlockBound = true;
+      for (const evt of UNLOCK_EVENTS) {
+        window.addEventListener(evt, handleFirstGesture, { capture: true, passive: true });
+      }
+      if (hintEl && !hintHidden) {
+        hintEl.textContent = 'Drag to rotate \u00b7 Tap anywhere for music & sparkles';
+      }
+    }
+
+    function tryAutoStartMusic(reset) {
+      if (!musicPlaying) return;
+      const ac = ensureAudioCtx();
+      if (!ac) return;
+      if (ac.state === 'running') {
+        removeUnlockListeners();
+        startMusicLoop(reset);
+        return;
+      }
+      try {
+        const res = ac.resume();
+        if (res && typeof res.then === 'function') {
+          res.then(() => {
+            if (musicPlaying && ac.state === 'running') {
+              removeUnlockListeners();
+              startMusicLoop(reset);
+            } else if (musicPlaying) {
+              bindUnlockListeners();
+            }
+          }).catch(() => {
+            if (musicPlaying) bindUnlockListeners();
+          });
+        } else if (ac.state !== 'running') {
+          bindUnlockListeners();
+        }
+      } catch (_) {
+        if (musicPlaying) bindUnlockListeners();
+      }
+    }
+
     btnMusic.addEventListener('click', () => {
-      if (!audioCtx) {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
-        audioCtx = new AC();
-      }
-      if (audioCtx.state === 'suspended') {
-        audioCtx.resume();
-      }
       musicPlaying = !musicPlaying;
-      btnMusic.classList.toggle('is-active', musicPlaying);
-      btnMusic.setAttribute('aria-pressed', String(musicPlaying));
-      iconSoundOff.style.display = musicPlaying ? 'none' : 'block';
-      iconSoundOn.style.display = musicPlaying ? 'block' : 'none';
-      musicLabel.textContent = musicPlaying ? 'Mute' : 'Music';
+      updateMusicUI();
 
       if (musicPlaying) {
-        noteIdx = 0;
-        stepMusic();
-      } else if (musicTimer) {
-        clearTimeout(musicTimer);
-        musicTimer = null;
+        const ac = ensureAudioCtx();
+        if (!ac) return;
+        removeUnlockListeners();
+        if (ac.state === 'suspended') {
+          const res = ac.resume();
+          if (res && typeof res.then === 'function') {
+            res.then(() => {
+              if (musicPlaying && ac.state === 'running') {
+                startMusicLoop(true);
+              }
+            }).catch(() => {});
+          }
+        }
+        startMusicLoop(true);
+      } else {
+        removeUnlockListeners();
+        stopMusicLoop();
       }
     });
+
+    updateMusicUI();
+    tryAutoStartMusic(true);
 
     // Respect prefers-reduced-motion gently
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
